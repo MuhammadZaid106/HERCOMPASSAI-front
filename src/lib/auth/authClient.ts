@@ -45,6 +45,7 @@ export interface LoginPayload {
 export interface ApiResponse<T = unknown> {
   success: boolean;
   message: string;
+  status?: number;
   data?: T;
   errors?: Record<string, string[]>;
 }
@@ -75,9 +76,36 @@ const STORAGE_KEYS = {
   USER: "hercompass_user",
   ACCESS_TOKEN: "hercompass_access_token",
   REFRESH_TOKEN: "hercompass_refresh_token",
+  OAUTH_CONSUMED_REFRESH: "hercompass_oauth_consumed_refresh_token",
 };
 
+const REFRESH_LOCK_NAME = "hercompass_token_refresh_lock";
+const TOKEN_REFRESH_BUFFER_MS = 30_000;
+export const SESSION_EXPIRED_EVENT = "hercompass:session-expired";
+
 let refreshInFlight: Promise<boolean> | null = null;
+
+function isTokenExpiringSoon(token: string | null | undefined, bufferMs = TOKEN_REFRESH_BUFFER_MS): boolean {
+  if (!token) return true;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+    if (typeof payload.exp !== "number") return false;
+    return payload.exp * 1000 <= Date.now() + bufferMs;
+  } catch {
+    return false;
+  }
+}
+
+async function withCrossTabRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return navigator.locks.request(REFRESH_LOCK_NAME, task);
+  }
+  return task();
+}
 
 export const authClient = {
   /**
@@ -138,17 +166,17 @@ export const authClient = {
    * Log out and revoke refresh token in database
    */
   async logout(): Promise<void> {
-    const tokens = authClient.getStoredTokens();
+    const refreshToken = authClient.getRefreshToken();
     authClient.clearSession();
 
-    if (tokens?.refreshToken) {
+    if (refreshToken) {
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 4000);
       try {
         await fetch(`${API_BASE}/api/auth/logout`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+          body: JSON.stringify({ refreshToken }),
           signal: controller.signal,
         });
       } catch {
@@ -159,19 +187,31 @@ export const authClient = {
     }
   },
 
-  async refreshSession(): Promise<boolean> {
+  async refreshSession(failedAccessToken?: string): Promise<boolean> {
     if (refreshInFlight) return refreshInFlight;
 
-    refreshInFlight = (async () => {
-      const tokens = authClient.getStoredTokens();
-      if (!tokens?.refreshToken) return false;
+    refreshInFlight = withCrossTabRefreshLock(async () => {
+      const initialRefreshToken = authClient.getRefreshToken();
+      if (!initialRefreshToken) return false;
+
+      // Another tab may have rotated the token while we waited for the cross-tab lock.
+      // Only proceed if the current access token is still missing/expiring or matches
+      // the token that just received a 401.
+      const currentAccessToken = authClient.getAccessToken();
+      if (
+        currentAccessToken &&
+        !isTokenExpiringSoon(currentAccessToken, 5_000) &&
+        (!failedAccessToken || currentAccessToken !== failedAccessToken)
+      ) {
+        return true;
+      }
 
       let response: Response;
       try {
         response = await fetch(`${API_BASE}/api/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+          body: JSON.stringify({ refreshToken: initialRefreshToken }),
         });
       } catch {
         return false;
@@ -181,7 +221,15 @@ export const authClient = {
         await response.json().catch(() => ({ success: false, message: "Network error" }));
 
       if (!response.ok || !json.success || !json.data) {
-        if (response.status === 401) authClient.clearSession();
+        // Only clear local tokens when the backend explicitly rejects the refresh token.
+        // Transient 429/5xx/network errors must preserve the refresh token so the user
+        // is not needlessly logged out.
+        if (response.status === 401 || response.status === 403) {
+          authClient.clearSession();
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+          }
+        }
         return false;
       }
 
@@ -194,7 +242,7 @@ export const authClient = {
         document.cookie = `hercompass_access_token=${json.data.accessToken}; path=/; max-age=604800; SameSite=Lax`;
       }
       return true;
-    })().finally(() => {
+    }).finally(() => {
       refreshInFlight = null;
     });
 
@@ -202,19 +250,32 @@ export const authClient = {
   },
 
   async authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+    let accessToken = authClient.getAccessToken();
+    const refreshToken = authClient.getRefreshToken();
+
+    // Proactively rotate before sending a doomed request when the JWT is expired or
+    // about to expire (e.g. user returns to an idle tab after 15+ minutes).
+    if ((!accessToken || isTokenExpiringSoon(accessToken)) && refreshToken) {
+      await authClient.refreshSession(accessToken ?? undefined);
+      accessToken = authClient.getAccessToken();
+    }
+
     const headers = new Headers(init.headers);
-    const currentTokens = authClient.getStoredTokens();
-    if (currentTokens?.accessToken) {
-      headers.set("Authorization", `Bearer ${currentTokens.accessToken}`);
+    if (accessToken) {
+      headers.set("Authorization", `Bearer ${accessToken}`);
     }
 
     const response = await fetch(input, { ...init, headers });
-    if (response.status !== 401 || !(await authClient.refreshSession())) return response;
+    if (response.status !== 401) return response;
 
-    const refreshedTokens = authClient.getStoredTokens();
+    if (!(await authClient.refreshSession(accessToken ?? undefined))) {
+      return response;
+    }
+
+    const refreshedAccessToken = authClient.getAccessToken();
     const retryHeaders = new Headers(init.headers);
-    if (refreshedTokens?.accessToken) {
-      retryHeaders.set("Authorization", `Bearer ${refreshedTokens.accessToken}`);
+    if (refreshedAccessToken) {
+      retryHeaders.set("Authorization", `Bearer ${refreshedAccessToken}`);
     }
     return fetch(input, { ...init, headers: retryHeaders });
   },
@@ -285,16 +346,11 @@ export const authClient = {
   },
 
   async getMe(): Promise<ApiResponse<{ user: AuthUser }>> {
-    const tokens = authClient.getStoredTokens();
-    if (!tokens?.accessToken) {
-      return { success: false, message: "No access token found" };
+    if (!authClient.getAccessToken() && !authClient.getRefreshToken()) {
+      return { success: false, status: 401, message: "No access token found" };
     }
 
-    const res = await authClient.authenticatedFetch(`${API_BASE}/api/auth/me`, {
-      headers: {
-        Authorization: `Bearer ${tokens.accessToken}`,
-      },
-    });
+    const res = await authClient.authenticatedFetch(`${API_BASE}/api/auth/me`);
 
     const json: ApiResponse<{ user: AuthUser }> = await res.json().catch(() => ({
       success: false,
@@ -305,7 +361,10 @@ export const authClient = {
       authClient.setStoredUser(json.data.user);
     }
 
-    return json;
+    return {
+      ...json,
+      status: res.status,
+    };
   },
 
   /**
@@ -364,8 +423,12 @@ export const authClient = {
    * stays out of access logs.
    */
   async revokeOtherSessions(): Promise<ApiResponse<{ revokedSessions: number }>> {
-    const tokens = authClient.getStoredTokens();
-    if (!tokens?.refreshToken) {
+    if (authClient.isAccessTokenExpiringSoon() && authClient.getRefreshToken()) {
+      await authClient.refreshSession(authClient.getAccessToken() ?? undefined);
+    }
+
+    const refreshToken = authClient.getRefreshToken();
+    if (!refreshToken) {
       return { success: false, message: "No session found to keep" };
     }
 
@@ -373,7 +436,7 @@ export const authClient = {
       .authenticatedFetch(`${API_BASE}/api/auth/sessions/revoke-others`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+        body: JSON.stringify({ refreshToken }),
       })
       .then((res) =>
         res.json().catch(() => ({ success: false, message: "Network error" })),
@@ -426,6 +489,16 @@ export const authClient = {
     document.cookie = `hercompass_user_role=${user.role}; path=/; max-age=604800; SameSite=Lax`;
   },
 
+  getAccessToken(): string | null {
+    if (typeof window === "undefined") return null;
+    return localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
+  },
+
+  getRefreshToken(): string | null {
+    if (typeof window === "undefined") return null;
+    return localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
+  },
+
   getStoredTokens(): AuthTokens | null {
     if (typeof window === "undefined") return null;
     const accessToken = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
@@ -436,6 +509,23 @@ export const authClient = {
 
   isAuthenticated(): boolean {
     if (typeof window === "undefined") return false;
-    return Boolean(localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN));
+    return Boolean(
+      localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN) ||
+        localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN),
+    );
+  },
+
+  isAccessTokenExpiringSoon(bufferMs = TOKEN_REFRESH_BUFFER_MS): boolean {
+    return isTokenExpiringSoon(authClient.getAccessToken(), bufferMs);
+  },
+
+  hasConsumedOAuthRefreshToken(refreshToken: string): boolean {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem(STORAGE_KEYS.OAUTH_CONSUMED_REFRESH) === refreshToken;
+  },
+
+  markOAuthRefreshTokenConsumed(refreshToken: string): void {
+    if (typeof window === "undefined") return;
+    localStorage.setItem(STORAGE_KEYS.OAUTH_CONSUMED_REFRESH, refreshToken);
   },
 };

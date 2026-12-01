@@ -205,14 +205,10 @@ export const onboardingClient = {
     profile?: OnboardingProfileSummary;
     error?: string;
   }> {
-    const tokens = authClient.getStoredTokens();
-    const token = tokens?.accessToken;
-    if (!token) return { isCompleted: false };
+    if (!authClient.isAuthenticated()) return { isCompleted: false };
 
     try {
-      const res = await authClient.authenticatedFetch(`${API_BASE}/api/onboarding/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await authClient.authenticatedFetch(`${API_BASE}/api/onboarding/me`);
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         return { isCompleted: false, error: aiErrorMessage(res.status, json?.message) };
@@ -236,8 +232,7 @@ export const onboardingClient = {
    * "finish onboarding", "review consent" or "try again" as appropriate.
    */
   async getSnapshot(options: { refresh?: boolean } = {}): Promise<SnapshotResult> {
-    const tokens = authClient.getStoredTokens();
-    if (!tokens?.accessToken) {
+    if (!authClient.isAuthenticated()) {
       // Check for one-time free guest snapshot preview
       if (typeof window !== "undefined") {
         try {
@@ -273,7 +268,6 @@ export const onboardingClient = {
     try {
       const res = await authClient.authenticatedFetch(
         `${API_BASE}/api/onboarding/snapshot${query}`,
-        { headers: { Authorization: `Bearer ${tokens.accessToken}` } }
       );
       const json = await res.json().catch(() => null);
       const reason = reasonFromErrorBody(json);

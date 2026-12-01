@@ -3,6 +3,7 @@
 import React from "react";
 import { ArrowRight } from "lucide-react";
 import type { OnboardingFormValues } from "@/lib/onboarding/onboardingTypes";
+import { partnerConsentEmailError } from "@/lib/onboarding/partnerConsent";
 import { Step8PriorityGoal } from "./Step8PriorityGoal";
 import { Step9PartnerAndAi } from "./Step9PartnerAndAi";
 
@@ -19,7 +20,11 @@ export function Step8PriorityAndPartner({
   onSubmit,
   isSubmitting,
 }: Step8PriorityAndPartnerProps) {
-  const canSubmit = values.primaryGoal !== "" && values.partnerSupportInterest !== "";
+  const partnerEmailError = partnerConsentEmailError(values);
+  const canSubmit =
+    values.primaryGoal !== "" &&
+    values.partnerSupportInterest !== "" &&
+    !partnerEmailError;
 
   return (
     <div className="space-y-8 animate-fadeIn">

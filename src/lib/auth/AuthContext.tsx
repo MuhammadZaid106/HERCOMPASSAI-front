@@ -9,6 +9,7 @@ import {
   type RegisterPayload,
   type ApiResponse,
   type AuthSuccessData,
+  SESSION_EXPIRED_EVENT,
 } from "./authClient";
 
 interface AuthContextType {
@@ -62,21 +63,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return cleanup;
     }
 
-    // Email/password sessions use the backend JWT as the source of truth. This
-    // prevents a stale NextAuth session from overwriting a newly logged-in admin.
+    // Email/password and rotated OAuth sessions use localStorage tokens as the source
+    // of truth. This prevents a stale NextAuth cookie from overwriting rotated tokens
+    // or replaying an already-consumed refresh token (which triggers reuse detection).
     const storedUser = authClient.getStoredUser();
-    const storedTokens = authClient.getStoredTokens();
-    if (storedUser && storedTokens) {
-      defer(() => setUser(storedUser));
+    const hasLocalSession = authClient.isAuthenticated();
+    if (hasLocalSession) {
+      if (storedUser) {
+        defer(() => {
+          setUser(storedUser);
+          setLoading(false);
+        });
+      }
       authClient
         .getMe()
         .then((res) => {
           if (!isMounted) return;
           if (res.success && res.data?.user) {
             setUser(res.data.user);
-          } else {
+          } else if (res.status === 401) {
             authClient.clearSession();
             setUser(null);
+            if (nextAuthStatus === "authenticated") {
+              void nextAuthSignOut({ redirect: false }).catch(() => undefined);
+            }
+          } else {
+            const kept = authClient.getStoredUser();
+            if (kept) {
+              setUser(kept);
+            }
           }
         })
         .catch(() => {
@@ -107,6 +122,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         backendRefreshToken?: string;
       };
 
+      if (u.backendRefreshToken && authClient.hasConsumedOAuthRefreshToken(u.backendRefreshToken)) {
+        void nextAuthSignOut({ redirect: false }).catch(() => undefined);
+        defer(() => {
+          setUser(null);
+          setLoading(false);
+        });
+        return cleanup;
+      }
+
       // Check if user explicitly selected a role on login/register screen
       const storedRole =
         typeof window !== "undefined"
@@ -126,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (u.backendAccessToken && u.backendRefreshToken) {
+        authClient.markOAuthRefreshTokenConsumed(u.backendRefreshToken);
         authClient.setSession(googleUser, {
           accessToken: u.backendAccessToken,
           refreshToken: u.backendRefreshToken,
@@ -141,43 +166,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return cleanup;
     }
 
-    // Check custom JWT stored session if not signed in through NextAuth
-    if (storedUser) {
-      defer(() => setUser(storedUser));
-      authClient
-        .getMe()
-        .then((res) => {
-          if (!isMounted) return;
-          if (res.success && res.data?.user) {
-            setUser(res.data.user);
-          } else {
-            authClient.clearSession();
-            setUser(null);
-          }
-        })
-        .catch(() => {
-          if (!isMounted) return;
-          const kept = authClient.getStoredUser();
-          if (kept) {
-            setUser(kept);
-            return;
-          }
-          setUser(null);
-        })
-        .finally(() => {
-          if (isMounted) {
-            setLoading(false);
-          }
-        });
-      return cleanup;
-    }
-
     defer(() => {
       setUser(null);
       setLoading(false);
     });
     return cleanup;
   }, [nextAuthSession, nextAuthStatus]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      if (authClient.getAccessToken()) {
+        void authClient.getMe();
+      }
+    };
+
+    const sessionCheck = window.setInterval(handleVisibility, 30_000);
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== "hercompass_user") return;
+      if (!event.newValue) {
+        setUser(null);
+        return;
+      }
+      try {
+        setUser(JSON.parse(event.newValue) as AuthUser);
+      } catch {
+        setUser(null);
+      }
+    };
+
+    const handleSessionExpired = () => {
+      document.cookie = "hercompass_logout=1; path=/; max-age=604800; SameSite=Lax";
+      authClient.clearSession();
+      setUser(null);
+      void nextAuthSignOut({ redirect: false }).catch(() => undefined);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => {
+      window.clearInterval(sessionCheck);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    };
+  }, []);
 
   const login = async (payload: LoginPayload) => {
     const res = await authClient.login(payload);

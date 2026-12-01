@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, Suspense, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { authClient, type AuthUser } from "@/lib/auth/authClient";
@@ -9,10 +8,42 @@ import { authClient, type AuthUser } from "@/lib/auth/authClient";
 const API_BASE = "";
 
 interface InviteView {
-  status: string;
+  status: "sent" | "accepted" | "declined" | "revoked" | "expired";
   invitedEmail: string;
   mayShare: string[];
   notShared: string[];
+}
+
+interface InviteApiResponse<T> {
+  success?: boolean;
+  message?: string;
+  data?: T;
+  errors?: Record<string, string[]>;
+}
+
+function responseError(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== "object") return fallback;
+  const response = payload as InviteApiResponse<unknown>;
+  const details = Object.values(response.errors ?? {})
+    .flat()
+    .filter((message): message is string => typeof message === "string");
+  if (details.length > 0) return details.join(" ");
+  return response.message || fallback;
+}
+
+function unavailableInviteMessage(status: InviteView["status"]): string {
+  switch (status) {
+    case "expired":
+      return "This invitation has expired. Ask the person who invited you to send a new invitation link.";
+    case "accepted":
+      return "This invitation has already been accepted. If you still need access, ask the person who invited you to check the connection.";
+    case "declined":
+      return "This invitation was declined. Ask the person who invited you to send a new link if you want to join.";
+    case "revoked":
+      return "This invitation is no longer active. Ask the person who invited you to send a new invitation link.";
+    default:
+      return "This invitation link is invalid or no longer available. Ask the person who invited you to send a new link.";
+  }
 }
 
 function InviteScreen() {
@@ -37,55 +68,98 @@ function InviteScreen() {
     if (!token) return;
     void fetch(`${API_BASE}/api/partner/invite/${encodeURIComponent(token)}`)
       .then(async (response) => {
-        const json = await response.json();
-        if (!response.ok) {
-          setError(json.message || "This invitation is no longer open.");
+        const json = (await response.json().catch(() => null)) as
+          | InviteApiResponse<InviteView>
+          | null;
+        if (!response.ok || !json?.success || !json.data) {
+          setError(
+            responseError(
+              json,
+              "This invitation link is invalid or no longer available. Ask the person who invited you to send a new link.",
+            ),
+          );
           return;
         }
-        setInvite(json.data as InviteView);
+        setInvite(json.data);
+        if (json.data.status !== "sent") {
+          setError(unavailableInviteMessage(json.data.status));
+        }
       })
-      .catch(() => setError("We couldn't open this invitation."));
+      .catch(() =>
+        setError(
+          "We couldn't check this invitation. Check your connection, then reopen the link. If it still fails, ask the sender for a new link.",
+        ),
+      );
   }, [token]);
 
   async function accept() {
+    if (!token || !invite || invite.status !== "sent") return;
     setBusy(true);
     setError(null);
-    const response = await authClient.authenticatedFetch(
-      `${API_BASE}/api/partner/invite/${encodeURIComponent(token)}/accept`,
-      { method: "POST" },
-    );
-    const json = await response.json();
-    setBusy(false);
-    if (!response.ok) {
-      setError(json.message || "We couldn't join Partner Support.");
-      return;
-    }
+    try {
+      const response = await authClient.authenticatedFetch(
+        `${API_BASE}/api/partner/invite/${encodeURIComponent(token)}/accept`,
+        { method: "POST" },
+      );
+      const json = (await response.json().catch(() => null)) as
+        | InviteApiResponse<{
+            accessToken?: string;
+            refreshToken?: string;
+            user?: AuthUser;
+          }>
+        | null;
+      if (!response.ok || !json?.success) {
+        setError(
+          responseError(
+            json,
+            "We couldn't accept this invitation. Sign in with the invited email and try again.",
+          ),
+        );
+        return;
+      }
 
-    // Accepting changes the account's role to partner, but the token used to make
-    // this request still says "member". Store the pair that comes back so partner
-    // routes are not refused until the old token happens to expire.
-    const session = json.data as
-      | { accessToken?: string; refreshToken?: string; user?: AuthUser }
-      | undefined;
-    if (session?.accessToken && session.refreshToken && session.user) {
-      authClient.setSession(session.user, {
-        accessToken: session.accessToken,
-        refreshToken: session.refreshToken,
-      });
-    }
+      // Reload the partner page after this state change so AuthContext reads the
+      // newly stored partner role instead of retaining the pre-accept member role.
+      const session = json.data;
+      if (session?.accessToken && session.refreshToken && session.user) {
+        authClient.setSession(session.user, {
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+        });
+      } else {
+        setError("The invitation was accepted, but we couldn't update your session. Sign in again to continue.");
+        return;
+      }
 
-    setWelcome(true);
+      setWelcome(true);
+    } catch {
+      setError(
+        "We couldn't accept this invitation because the server could not be reached. Check your connection and try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function decline() {
+    if (!token || !invite || invite.status !== "sent") return;
     setBusy(true);
-    const response = await fetch(`${API_BASE}/api/partner/invite/${encodeURIComponent(token)}/decline`, {
-      method: "POST",
-    });
-    const json = await response.json();
-    setBusy(false);
-    setError(json.message || "You declined Partner Support. Nothing was shared.");
-    setInvite((current) => (current ? { ...current, status: "declined" } : current));
+    try {
+      const response = await fetch(`${API_BASE}/api/partner/invite/${encodeURIComponent(token)}/decline`, {
+        method: "POST",
+      });
+      const json = (await response.json().catch(() => null)) as InviteApiResponse<unknown> | null;
+      if (!response.ok || !json?.success) {
+        setError(responseError(json, "We couldn't decline this invitation. Please try again."));
+        return;
+      }
+      setError("You declined Partner Support. Nothing was shared.");
+      setInvite((current) => (current ? { ...current, status: "declined" } : current));
+    } catch {
+      setError("We couldn't decline this invitation because the server could not be reached.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   /**
@@ -98,20 +172,27 @@ function InviteScreen() {
    */
   async function createAccount(event: FormEvent) {
     event.preventDefault();
-    if (!invite) return;
+    if (!token || !invite || invite.status !== "sent") return;
     setBusy(true);
     setError(null);
-    const result = await register({
-      name,
-      email: invite.invitedEmail,
-      password,
-    });
-    setBusy(false);
-    if (!result.success) {
-      setError(result.message || "We couldn't create that account.");
-      return;
+    try {
+      const result = await register({
+        name,
+        email: invite.invitedEmail,
+        password,
+      });
+      if (!result.success) {
+        setError(responseError(result, "We couldn't create that account."));
+        return;
+      }
+      await accept();
+    } catch {
+      setError(
+        "We couldn't create your account because the server could not be reached. Check your connection and try again.",
+      );
+    } finally {
+      setBusy(false);
     }
-    await accept();
   }
 
   if (welcome) {
@@ -122,9 +203,9 @@ function InviteScreen() {
         <p className="mt-3 text-sm leading-relaxed text-slate-600">
           You joined HerCompassAI Partner Support. You will not see personal symptoms, raw tracking logs, or private notes.
         </p>
-        <Link href="/partner" className="mt-6 inline-flex rounded-full bg-violet-600 px-5 py-3 text-sm font-bold text-white">
+        <a href="/partner" className="mt-6 inline-flex rounded-full bg-violet-600 px-5 py-3 text-sm font-bold text-white">
           Continue
-        </Link>
+        </a>
       </main>
     );
   }
@@ -175,9 +256,10 @@ function InviteScreen() {
           ) : (
             <form onSubmit={(event) => void createAccount(event)} className="space-y-3">
               <p className="text-sm text-slate-600">Create the partner account for {invite.invitedEmail}, or sign in if you already have one.</p>
-              <input value={name} onChange={(event) => setName(event.target.value)} required placeholder="Your name" className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm" />
+              <input value={name} onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={100} placeholder="Your name" className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm" />
               <input value={invite.invitedEmail} readOnly className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm" />
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} placeholder="Password" className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm" />
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} pattern="(?=.*[A-Z])(?=.*[0-9]).{8,}" title="Use at least 8 characters, including one uppercase letter and one number." placeholder="Password" className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm" />
+              <p className="text-xs text-slate-500">Use at least 8 characters, including one uppercase letter and one number.</p>
               <button type="submit" disabled={busy} className="min-h-11 w-full rounded-full bg-violet-600 px-5 text-sm font-bold text-white sm:w-auto">
                 Create partner account
               </button>

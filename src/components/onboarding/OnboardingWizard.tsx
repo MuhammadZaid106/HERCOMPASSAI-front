@@ -27,6 +27,7 @@ import {
 } from "@/lib/onboarding/onboardingClient";
 import type { OnboardingFormValues } from "@/lib/onboarding/onboardingTypes";
 import { ONBOARDING_CONSENT_VERSION } from "@/lib/onboarding/onboardingTypes";
+import { partnerConsentEmailError } from "@/lib/onboarding/partnerConsent";
 import { homeRouteForRole } from "@/lib/auth/routeGuards";
 import { useAuth } from "@/lib/auth/AuthContext";
 
@@ -184,6 +185,13 @@ export function OnboardingWizard() {
     if (!values.consentAccepted) {
       setErrorMessage("Review and accept the privacy notice before continuing.");
       setCurrentStep(3);
+      return;
+    }
+
+    const partnerEmailError = partnerConsentEmailError(values);
+    if (partnerEmailError) {
+      setErrorMessage(partnerEmailError);
+      setCurrentStep(9);
       return;
     }
 
