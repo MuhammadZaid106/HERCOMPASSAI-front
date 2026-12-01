@@ -21,7 +21,6 @@ import {
   ForgotPasswordFormValues,
 } from "@/lib/validation/authSchemas";
 import { authClient } from "@/lib/auth/authClient";
-
 export default function ForgotPasswordPage() {
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
   const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
