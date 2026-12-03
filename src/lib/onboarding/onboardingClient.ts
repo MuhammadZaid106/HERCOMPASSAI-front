@@ -364,7 +364,15 @@ export const onboardingClient = {
         },
       );
       const json = await res.json();
-      return { ok: res.ok && json.success === true, message: json.message ?? "Saved" };
+      const ok = res.ok && json.success === true;
+      return {
+        ok,
+        message:
+          json.message ??
+          (ok
+            ? "Thank you — your feedback has been recorded."
+            : "We couldn't save your feedback. Please try again."),
+      };
     } catch {
       return { ok: false, message: "We couldn't save that feedback." };
     }

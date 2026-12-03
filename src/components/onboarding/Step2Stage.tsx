@@ -44,9 +44,15 @@ const HT_STATUSES = [
 ] as const;
 
 export function Step2Stage({ values, onChange, onNext }: Step2StageProps) {
+  const isAgeValid =
+    typeof values.age === "number" &&
+    Number.isInteger(values.age) &&
+    values.age >= 18 &&
+    values.age <= 120;
+  const ageInputValue =
+    values.age === "" || Math.abs(values.age) > 999 ? "" : String(values.age);
   const isFormValid =
-    values.age !== "" &&
-    Number(values.age) >= 18 &&
+    isAgeValid &&
     values.menopausePhase !== "" &&
     values.hormoneTherapyStatus !== "";
 
@@ -64,18 +70,27 @@ export function Step2Stage({ values, onChange, onNext }: Step2StageProps) {
 
       {/* Age Input */}
       <div className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
-        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+        <label
+          htmlFor="approximate-age"
+          className="block text-xs font-bold uppercase tracking-wider text-slate-700"
+        >
           What is your approximate age? <span className="text-rose-500">*</span>
         </label>
         <div className="flex flex-wrap items-center gap-3">
           <input
-            type="number"
-            min={18}
-            max={110}
-            value={values.age}
-            onChange={(e) =>
-              onChange({ age: e.target.value === "" ? "" : Number(e.target.value) })
-            }
+            id="approximate-age"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            maxLength={3}
+            value={ageInputValue}
+            aria-invalid={values.age !== "" && !isAgeValid}
+            aria-describedby={values.age !== "" && !isAgeValid ? "approximate-age-error" : undefined}
+            onChange={(e) => {
+              const age = e.target.value;
+              if (!/^\d*$/.test(age)) return;
+              onChange({ age: age === "" ? "" : Number(age.slice(0, 3)) });
+            }}
             placeholder="e.g. 48"
             className="w-32 rounded-xl border border-slate-300 px-4 py-2.5 text-base font-semibold text-slate-900 shadow-inner focus:border-violet-600 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
           />
@@ -96,6 +111,11 @@ export function Step2Stage({ values, onChange, onNext }: Step2StageProps) {
             ))}
           </div>
         </div>
+        {values.age !== "" && !isAgeValid && (
+          <p id="approximate-age-error" className="text-xs font-medium text-rose-600" role="alert">
+            Enter an age between 18 and 120.
+          </p>
+        )}
       </div>
 
       {/* Menopause Phase Selector Cards */}

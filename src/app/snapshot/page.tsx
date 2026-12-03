@@ -22,6 +22,7 @@ import {
   TrendingDown,
   Minus,
   BookOpen,
+  Loader2,
 } from "lucide-react";
 import { onboardingClient } from "@/lib/onboarding/onboardingClient";
 import type {
@@ -146,6 +147,11 @@ export default function SnapshotPage() {
   >([]);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
   const [feedbackComment, setFeedbackComment] = useState("");
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState<
+    "helpful" | "not_helpful" | "report_concern" | null
+  >(null);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
 
   /** Counts Snapshot requests so `applyFetch` can tell a live one from a stale one. */
   const latestRequest = useRef(0);
@@ -215,6 +221,34 @@ export default function SnapshotPage() {
     setError(null);
     void fetchSnapshot({ refresh: true }).then(applyFetch);
   }, [fetchSnapshot, applyFetch]);
+
+  async function submitFeedback(rating: "helpful" | "not_helpful" | "report_concern") {
+    if (feedbackSubmitting || feedbackSubmitted) return;
+
+    setFeedbackSubmitting(rating);
+    setFeedbackNote(null);
+    setFeedbackError(null);
+    try {
+      const result = await onboardingClient.sendSnapshotFeedback(
+        rating,
+        feedbackComment,
+      );
+      if (result.ok) {
+        setFeedbackSubmitted(true);
+        setFeedbackNote(
+          result.message || "Thank you — your feedback has been recorded.",
+        );
+      } else {
+        setFeedbackError(
+          result.message || "We couldn't save your feedback. Please try again.",
+        );
+      }
+    } catch {
+      setFeedbackError("We couldn't save your feedback. Please try again.");
+    } finally {
+      setFeedbackSubmitting(null);
+    }
+  }
 
   useEffect(() => {
     void fetchSnapshot().then(applyFetch);
@@ -703,13 +737,13 @@ export default function SnapshotPage() {
                     rating === "report_concern"
                       ? "border-rose-300 text-rose-700"
                       : "border-slate-300 text-slate-800"
-                  }`}
-                  onClick={() => {
-                    void onboardingClient
-                      .sendSnapshotFeedback(rating, feedbackComment)
-                      .then((result) => setFeedbackNote(result.message));
-                  }}
+                  } cursor-pointer transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-violet-600 disabled:cursor-not-allowed disabled:opacity-60`}
+                  disabled={feedbackSubmitting !== null || feedbackSubmitted}
+                  onClick={() => void submitFeedback(rating)}
                 >
+                  {feedbackSubmitting === rating && (
+                    <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" aria-hidden />
+                  )}
                   {rating === "helpful"
                     ? "Helpful"
                     : rating === "not_helpful"
@@ -721,7 +755,16 @@ export default function SnapshotPage() {
             <p className="text-xs text-slate-500">
               &ldquo;Report a concern&rdquo; sends this to our review team.
             </p>
-            {feedbackNote && <p className="text-xs text-slate-600">{feedbackNote}</p>}
+            {feedbackNote && (
+              <p className="text-xs text-emerald-700" role="status" aria-live="polite">
+                {feedbackNote}
+              </p>
+            )}
+            {feedbackError && (
+              <p className="text-xs text-rose-700" role="alert">
+                {feedbackError}
+              </p>
+            )}
           </section>
         )}
 
