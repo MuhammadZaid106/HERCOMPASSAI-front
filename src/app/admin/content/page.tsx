@@ -48,6 +48,8 @@ interface BuildFields {
   academyDuration: string;
   academyTakeaway: string;
   academyListenContext: string;
+  academyAudioUrl: string;
+  academyVideoUrl: string;
   activityLabel: string;
   activitySuggestion: string;
   activityEvidenceId: string;
@@ -115,6 +117,8 @@ function buildBody(kind: ContentKind, fields: BuildFields): Record<string, unkno
       duration: fields.academyDuration.trim() || "3:00",
       takeaway: fields.academyTakeaway.trim() || fields.summary.trim(),
       listenContext: fields.academyListenContext.trim() || "Recommended listening for partners.",
+      audioUrl: fields.academyAudioUrl.trim() || undefined,
+      videoUrl: fields.academyVideoUrl.trim() || undefined,
     };
   }
 
@@ -190,6 +194,8 @@ export default function AdminContentPage() {
   const [academyDuration, setAcademyDuration] = useState("3:00");
   const [academyTakeaway, setAcademyTakeaway] = useState("");
   const [academyListenContext, setAcademyListenContext] = useState("");
+  const [academyAudioUrl, setAcademyAudioUrl] = useState("");
+  const [academyVideoUrl, setAcademyVideoUrl] = useState("");
 
   // Partner Activity fields
   const [activityLabel, setActivityLabel] = useState("");
@@ -239,6 +245,8 @@ export default function AdminContentPage() {
     setAcademyEvidenceId("");
     setAcademyTakeaway("");
     setAcademyListenContext("");
+    setAcademyAudioUrl("");
+    setAcademyVideoUrl("");
     setActivityLabel("");
     setActivitySuggestion("");
     setActivityEvidenceId("");
@@ -519,6 +527,33 @@ export default function AdminContentPage() {
                   value={academyTakeaway}
                   onChange={(event) => setAcademyTakeaway(event.target.value)}
                   placeholder="Clear observational guideline for the partner..."
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
+                Listen Context
+                <input
+                  value={academyListenContext}
+                  onChange={(event) => setAcademyListenContext(event.target.value)}
+                  placeholder="Recommended listening for partners."
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
+                Audio URL
+                <input
+                  value={academyAudioUrl}
+                  onChange={(event) => setAcademyAudioUrl(event.target.value)}
+                  placeholder="https://cdn.example.com/audio/lesson.mp3"
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
+                Video URL
+                <input
+                  value={academyVideoUrl}
+                  onChange={(event) => setAcademyVideoUrl(event.target.value)}
+                  placeholder="https://cdn.example.com/video/lesson.mp4"
                   className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-normal"
                 />
               </label>

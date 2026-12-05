@@ -35,6 +35,8 @@ export interface AcademyLessonDetail extends AcademyListItem {
   sourceName: string | null;
   personalizedParagraph?: string | null;
   safeLine?: string | null;
+  audioUrl?: string | null;
+  videoUrl?: string | null;
 }
 
 export interface DigestSections {

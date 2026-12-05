@@ -72,6 +72,24 @@ export function PartnerLessonPage({ slug }: { slug: string }) {
         )}
         {lesson.safeLine && <p className="mt-4 text-sm leading-relaxed text-slate-600">{lesson.safeLine}</p>}
         {lesson.sourceName && <p className="mt-6 text-xs font-semibold text-slate-500">Source: {lesson.sourceName}</p>}
+        {lesson.audioUrl && (
+          <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 mb-2">
+              <span className="text-indigo-600">♪</span>
+              Listen to lesson audio
+            </div>
+            <audio controls className="w-full h-12" src={lesson.audioUrl} />
+          </section>
+        )}
+        {lesson.videoUrl && (
+          <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 mb-2">
+              <span className="text-indigo-600">▶</span>
+              Watch lesson video
+            </div>
+            <video controls className="w-full h-48" src={lesson.videoUrl} poster="" />
+          </section>
+        )}
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
           <button
             type="button"
