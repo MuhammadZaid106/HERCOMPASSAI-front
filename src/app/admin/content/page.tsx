@@ -291,6 +291,8 @@ export default function AdminContentPage() {
               academyDuration,
               academyTakeaway,
               academyListenContext,
+              academyAudioUrl,
+              academyVideoUrl,
               activityLabel,
               activitySuggestion,
               activityEvidenceId,
